@@ -211,6 +211,9 @@
     const rawRow = getParam(["row"], "");
     const rawSeats = getParam(["seats", "seat_numbers"], "");
     const rawSeatCombined = getParam(["seat", "seat_info"], "");
+    const rawAdmission = getParam(["admission", "admission_type", "admissionType"], "");
+    const rawGaType = getParam(["gaType", "ga_type", "ticket_type", "ticketType"], "");
+    const rawSeatMode = getParam(["seat_mode", "seatMode"], "");
 
     // Compose a readable fallback summary when seat/seat_info is omitted.
     let composedSeat = rawSeatCombined;
@@ -234,6 +237,9 @@
       sec: rawSec,
       row: rawRow,
       seats: rawSeats,
+      admissionType: rawAdmission,
+      gaType: rawGaType,
+      seatMode: rawSeatMode,
       image: getParam(["image", "artist_image"], ""),
       terms: getParam(["terms", "accept_url"], "https://www.ticketmaster.com")
     };
@@ -276,6 +282,43 @@
 
     function buildTicketCardsHtml(count, currentState) {
       const parsed = parseSeatInfo(currentState);
+
+      const explicitType = (
+        currentState.gaType ||
+        currentState.seatMode ||
+        currentState.admissionType ||
+        ""
+      ).trim();
+
+      const hasExplicitRowOrSeat = Boolean(
+        String(currentState.row || "").trim() ||
+        String(currentState.seats || "").trim() ||
+        /\brow\b|\bseat\b/i.test(String(currentState.seat || ""))
+      );
+
+      const isAdmissionOrStanding =
+        Boolean(explicitType) &&
+        (!hasExplicitRowOrSeat ||
+          /general\s*admission|standing|ga|vip|pit|lawn|golden\s*circle|floor/i.test(explicitType));
+
+      if (isAdmissionOrStanding) {
+        const rightLabel = explicitType;
+        return `
+          <div class="bg-white border-t-4 border-[#026cdf] rounded-sm shadow-sm px-4 py-3.5 mb-3 last:mb-0">
+            <div class="text-sm font-bold text-slate-900 pb-2.5 border-b border-slate-200">${escapeHtml(currentState.event)}</div>
+            <div class="grid grid-cols-2 gap-4 pt-3 text-left">
+              <div>
+                <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">SECTION</div>
+                <div class="text-base font-bold text-slate-900 mt-0.5">${escapeHtml(parsed.section)}</div>
+              </div>
+              <div class="text-right">
+                <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">ADMISSION</div>
+                <div class="text-base font-bold text-slate-900 mt-0.5 uppercase">${escapeHtml(rightLabel)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
 
       let seatValues = parsed.seatsList.slice(0, count);
       if (seatValues.length < count) {
@@ -693,4 +736,3 @@
     renderAcceptScreen();
   </script>
 </body>
-</html>
