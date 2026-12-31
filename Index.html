@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Accept Tickets — Ticketmaster</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+    body {
+      font-family: 'Inter', Arial, sans-serif;
+    }
+
+    .accept-canvas {
+      max-width: 460px;
+      width: 100%;
+      background: #f3f4f6;
+      border: 1px solid #d1d5db;
+      box-shadow: 0 20px 45px rgba(15, 23, 42, 0.14);
+    }
+
+    @keyframes tmSpin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .tm-spinner {
+      width: 44px;
+      height: 44px;
+      border: 4px solid rgba(2, 108, 223, 0.2);
+      border-top-color: #026cdf;
+      border-radius: 9999px;
+      animation: tmSpin 0.85s linear infinite;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen flex items-start justify-center py-6 px-3 sm:px-6">
+  <!-- Main Accept Tickets Container -->
+  <article id="acceptScreenContainer" class="accept-canvas rounded-2xl overflow-hidden"></article>
+
+  <!-- 1.5-Second Ticketmaster-Branded Loading Overlay (Hidden on initial load) -->
+  <div
+    id="acceptLoadingOverlay"
+    role="status"
+    aria-live="polite"
+    aria-hidden="true"
+    class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-[2px] hidden items-center justify-center p-4"
+  >
+    <div class="bg-white rounded-2xl max-w-sm w-full px-6 py-8 text-center shadow-2xl border border-slate-200">
+      <div class="italic font-extrabold text-[26px] tracking-tight text-[#026cdf] leading-none mb-5">
+        ticketmaster
+      </div>
+      <div class="tm-spinner mx-auto mb-4"></div>
+      <div id="acceptLoadingTitle" class="text-base font-bold text-slate-900">
+        Processing your transfer...
+      </div>
+      <p id="acceptLoadingSubtitle" class="text-xs text-slate-500 mt-1.5">
+        Checking transfer status before releasing your ticket.
+      </p>
+    </div>
+  </div>
+
+  <!-- TRANSFER ON HOLD / IMPORTANT NOTICE Modal -->
+  <div
+    id="transferOnHoldOverlay"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="transferOnHoldHeading"
+    aria-hidden="true"
+    class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-[2px] hidden items-center justify-center p-4"
+  >
+    <div class="relative bg-white rounded-sm max-w-md w-full px-6 py-7 text-center shadow-2xl border-2 border-[#026cdf]">
+      <button
+        type="button"
+        id="closeTransferHoldBtn"
+        aria-label="Close Transfer On Hold notice"
+        class="absolute top-3 right-3 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm flex items-center justify-center transition"
+      >
+        &times;
+      </button>
+      <div class="italic font-extrabold text-[22px] tracking-tight text-[#026cdf] leading-none mb-2">
+        ticketmaster
+      </div>
+      <h2 id="transferOnHoldHeading" class="text-xl sm:text-2xl font-extrabold uppercase tracking-wide text-[#026cdf]">
+        TRANSFER ON HOLD
+      </h2>
+      <h3 class="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-900 mt-3 mb-4">
+        IMPORTANT NOTICE
+      </h3>
+      <div class="space-y-3.5 text-xs sm:text-sm leading-relaxed text-slate-800">
+        <p>
+          We are committed to protecting both buyers and sellers. This transfer is being monitored by our platform to ensure a safe and secure transaction.
+        </p>
+        <p>
+          This security measure protects the seller against unpaid or unauthorized ticket transfers.
+        </p>
+        <p>
+          Once payment has been confirmed, your ticket will be released to your Ticketmaster account.
+        </p>
+        <p class="font-medium text-slate-900 pt-1">
+          Thank you for your understanding.
+        </p>
+      </div>
+      <button
+        type="button"
+        id="dismissTransferHoldBtn"
+        class="mt-6 w-full py-2.5 rounded bg-[#026cdf] hover:bg-blue-700 text-white font-bold text-xs sm:text-sm tracking-wide transition"
+      >
+        Back to Accept Tickets
+      </button>
+    </div>
+  </div>
+
+  <script>
+    const STACKED_TICKETS_ICON_SVG =
+      '<svg width="28" height="26" viewBox="0 0 28 26" fill="none" stroke="#374151" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:block;">' +
+        '<rect x="3" y="7" width="15" height="14" rx="2" transform="rotate(-12 10.5 14)" fill="#f4f6f9"/>' +
+        '<line x1="6.5" y1="12.5" x2="13.5" y2="11"/>' +
+        '<line x1="7.5" y1="16.5" x2="12.5" y2="15.5"/>' +
+        '<rect x="9" y="5" width="15" height="14" rx="2" transform="rotate(14 16.5 12)" fill="#f4f6f9"/>' +
+        '<line x1="13" y1="10" x2="19.5" y2="11.8"/>' +
+        '<line x1="12.2" y1="14" x2="17.5" y2="15.4"/>' +
+      '</svg>';
+
+    const ACCEPT_LOADING_DURATION_MS = 1500;
+    let loadingTimer = null;
+    let transferStatus = "pending"; // "pending" | "accepted" | "declined"
+
+    const params = new URLSearchParams(window.location.search);
+
+    // Unified ticket reader: reads URL query params first, then same-origin storage/window fallbacks.
+    function readFallbackPayload() {
+      const storageKeys = [
+        "tm_transfer_payload",
+        "tm_selected_ticket",
+        "ticketmaster_transfer_handoff",
+        "pendingTicketTransfer"
+      ];
+
+      function parseCandidate(raw) {
+        if (!raw || typeof raw !== "string") return null;
+        try {
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== "object") return null;
+          if (parsed.ticket && typeof parsed.ticket === "object") {
+            return Object.assign({}, parsed, parsed.ticket);
+          }
+          return parsed;
+        } catch (err) {
+          return null;
+        }
+      }
+
+      for (let i = 0; i < storageKeys.length; i += 1) {
+        const key = storageKeys[i];
+        try {
+          const sVal = window.sessionStorage ? window.sessionStorage.getItem(key) : null;
+          const parsedSession = parseCandidate(sVal);
+          if (parsedSession) return parsedSession;
+        } catch (err) {}
+        try {
+          const lVal = window.localStorage ? window.localStorage.getItem(key) : null;
+          const parsedLocal = parseCandidate(lVal);
+          if (parsedLocal) return parsedLocal;
+        } catch (err) {}
+      }
+
+      if (typeof window.name === "string" && window.name.indexOf("TM_TRANSFER:") === 0) {
+        const parsedName = parseCandidate(window.name.slice("TM_TRANSFER:".length));
+        if (parsedName) return parsedName;
+      }
+
+      return null;
+    }
+
+    const fallbackPayload = readFallbackPayload();
+
+    function readFallbackValue(keys) {
+      if (!fallbackPayload || typeof fallbackPayload !== "object") return null;
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (Object.prototype.hasOwnProperty.call(fallbackPayload, key)) {
+          const val = fallbackPayload[key];
+          if (Array.isArray(val) && val.length > 0) {
+            return val.join(",");
+          }
+          if (val !== null && val !== undefined && String(val).trim() !== "") {
+            return String(val).trim();
+          }
+        }
+      }
+      return null;
+    }
+
+    // Helper: read the first non-empty query parameter from candidate aliases, with fallback payload support.
+    function getParam(keys, fallback) {
+      for (let i = 0; i < keys.length; i += 1) {
+        const raw = params.get(keys[i]);
+        if (raw !== null && String(raw).trim() !== "") {
+          return String(raw).trim();
+        }
+      }
+      const fallbackVal = readFallbackValue(keys);
+      if (fallbackVal !== null) return fallbackVal;
+      return fallback;
+    }
+
+    const rawSec = getParam(["sec", "section"], "");
+    const rawRow = getParam(["row"], "");
+    const rawSeats = getParam(["seats", "seat_numbers"], "");
+    const rawSeatCombined = getParam(["seat", "seat_info"], "");
+
+    // Compose a readable fallback summary when seat/seat_info is omitted.
+    let composedSeat = rawSeatCombined;
+    if (!composedSeat) {
+      const summaryParts = [];
+      if (rawSec) summaryParts.push("Section " + rawSec);
+      if (rawRow) summaryParts.push("Row " + rawRow);
+      if (rawSeats) summaryParts.push("Seat " + rawSeats);
+      composedSeat = summaryParts.length ? summaryParts.join(", ") : "Section 111, Row 10, Seat 12";
+    }
+
+    const state = {
+      sender: getParam(["sender", "sender_name"], "Fatma Sahin"),
+      recipient: getParam(["recipient", "recipient_name"], "Becky"),
+      email: getParam(["email", "recipient_email"], "recipient@example.com"),
+      count: getParam(["count", "ticket_count"], "1"),
+      event: getParam(["event", "event_name", "title"], "Harry Styles: Together, Together"),
+      date: getParam(["date", "event_date"], "Wed • Oct 21 • 8:00 PM"),
+      venue: getParam(["venue", "venue_name"], "Madison Square Garden - New York, NY"),
+      seat: composedSeat,
+      sec: rawSec,
+      row: rawRow,
+      seats: rawSeats,
+      image: getParam(["image", "artist_image"], ""),
+      terms: getParam(["terms", "accept_url"], "https://www.ticketmaster.com")
+    };
+
+    function escapeHtml(str) {
+      return String(str == null ? "" : str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function parseTicketCount(raw) {
+      const match = String(raw == null ? "" : raw).match(/\d+/);
+      const parsed = match ? parseInt(match[0], 10) : 1;
+      if (!Number.isFinite(parsed) || parsed < 1) return 1;
+      return Math.min(parsed, 20);
+    }
+
+    function parseSeatInfo(currentState) {
+      const raw = String(currentState.seat || "").trim();
+      const secMatch = raw.match(/section\s*[:\-]?\s*([a-z0-9\s\-]+?)(?=,|\brow\b|\bseat\b|$)/i);
+      const rowMatch = raw.match(/row\s*[:\-]?\s*([a-z0-9\-]+)/i);
+      const seatListMatch = raw.match(/seats?\s*[:\-]?\s*([a-z0-9\-\s,]+)/i);
+      const parts = raw.split(",").map(function (p) { return p.trim(); });
+
+      const seatsList = currentState.seats
+        ? currentState.seats.split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+        : (seatListMatch
+          ? seatListMatch[1].split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+          : []);
+
+      return {
+        section: currentState.sec || (secMatch ? secMatch[1].trim() : (parts[0] || "111")),
+        row: currentState.row || (rowMatch ? rowMatch[1] : (parts[1] || "-")),
+        seatRaw: seatsList[0] || (parts[2] || "1"),
+        seatsList: seatsList
+      };
+    }
+
+    function buildTicketCardsHtml(count, currentState) {
+      const parsed = parseSeatInfo(currentState);
+
+      let seatValues = parsed.seatsList.slice(0, count);
+      if (seatValues.length < count) {
+        const baseSeatNum = parseInt(parsed.seatRaw, 10);
+        const numericSeat = Number.isFinite(baseSeatNum);
+        for (let i = seatValues.length; i < count; i += 1) {
+          if (numericSeat) {
+            seatValues.push(String(baseSeatNum + i));
+          } else {
+            seatValues.push(i === 0 ? parsed.seatRaw : `${parsed.seatRaw}-${i + 1}`);
+          }
+        }
+      }
+      const seatLabel = seatValues.length === 1 ? "SEAT" : "SEATS";
+      const seatDisplay = seatValues.join(", ");
+
+      return `
+        <div class="bg-white border-t-4 border-[#026cdf] rounded-sm shadow-sm px-4 py-3.5 mb-3 last:mb-0">
+          <div class="text-sm font-bold text-slate-900 pb-2.5 border-b border-slate-200">${escapeHtml(currentState.event)}</div>
+          <div class="grid grid-cols-3 gap-2 pt-3 text-left">
+            <div>
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">SECTION</div>
+              <div class="text-base font-bold text-slate-900 mt-0.5">${escapeHtml(parsed.section)}</div>
+            </div>
+            <div>
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">ROW</div>
+              <div class="text-base font-bold text-slate-900 mt-0.5">${escapeHtml(parsed.row)}</div>
+            </div>
+            <div>
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">${seatLabel}</div>
+              <div class="text-base font-bold text-slate-900 mt-0.5">${escapeHtml(seatDisplay)}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function setOverlayVisible(overlay, visible) {
+      if (!overlay) return;
+      overlay.style.display = visible ? "flex" : "none";
+      overlay.classList.toggle("hidden", !visible);
+      overlay.classList.toggle("flex", visible);
+      overlay.setAttribute("aria-hidden", String(!visible));
+    }
+
+    function hideTransferOnHoldModal() {
+      setOverlayVisible(document.getElementById("transferOnHoldOverlay"), false);
+    }
+
+    function showTransferOnHoldModal() {
+      setOverlayVisible(document.getElementById("transferOnHoldOverlay"), true);
+    }
+
+    function startLoadingOverlay(durationMs, onComplete) {
+      if (loadingTimer !== null) {
+        clearTimeout(loadingTimer);
+        loadingTimer = null;
+      }
+
+      const overlay = document.getElementById("acceptLoadingOverlay");
+      const subtitle = document.getElementById("acceptLoadingSubtitle");
+      if (subtitle) {
+        subtitle.textContent = `Checking transfer status for ${state.event}...`;
+      }
+      setOverlayVisible(overlay, true);
+
+      loadingTimer = setTimeout(function () {
+        loadingTimer = null;
+        setOverlayVisible(overlay, false);
+        if (typeof onComplete === "function") {
+          onComplete();
+        }
+      }, durationMs);
+    }
+
+    function renderAcceptScreen() {
+      const container = document.getElementById("acceptScreenContainer");
+      if (!container) return;
+
+      const count = parseTicketCount(state.count);
+      const ticketWord = count === 1 ? "Ticket" : "Tickets";
+      const receivedText = count === 1
+        ? `You have received a ticket from ${escapeHtml(state.sender)}.`
+        : `You have received ${count} tickets from ${escapeHtml(state.sender)}.`;
+      const cardsHtml = buildTicketCardsHtml(count, state);
+
+      const safeImageUrl = /^https?:\/\//i.test(String(state.image || "").trim())
+        ? String(state.image || "").trim()
+        : "";
+      const bannerHtml = safeImageUrl
+        ? `<img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(state.event)}" onerror="this.onerror=null;this.style.display='none';" class="w-full h-44 object-cover rounded-sm mb-3 border border-white/10" />`
+        : "";
+
+      let statusNotice = "";
+      if (transferStatus === "declined") {
+        statusNotice = `
+          <div id="termsNotice" class="rounded bg-amber-50 border border-amber-300 text-amber-900 px-3.5 py-2.5 text-xs font-semibold">
+            Transfer declined. No tickets were added to ${escapeHtml(state.email)}.
+          </div>
+        `;
+      } else {
+        statusNotice = `<div id="termsNotice" class="hidden rounded bg-rose-50 border border-rose-300 text-rose-900 px-3.5 py-2.5 text-xs font-semibold"></div>`;
+      }
+
+      const headerTicketIcon = STACKED_TICKETS_ICON_SVG
+        .replace(/stroke="#374151"/g, 'stroke="#ffffff"')
+        .replace(/fill="#f4f6f9"/g, 'fill="#23262b"');
+
+      container.innerHTML = `
+        <div class="h-1 w-full bg-[#026cdf]"></div>
+        <div class="bg-[#0b0d10] text-white px-4 pt-4 pb-3 border-b border-white/10">
+          <div class="flex items-center justify-between mb-3.5">
+            <span class="italic font-extrabold text-[23px] tracking-tight text-white leading-none">
+              ticketmaster<sup class="not-italic text-[10px] font-semibold ml-0.5">&reg;</sup>
+            </span>
+          </div>
+          <button
+            type="button"
+            id="upcomingEventsBackBtn"
+            class="inline-flex items-center gap-1.5 text-sm font-medium text-white hover:text-slate-200 transition mb-3"
+          >
+            <span class="text-lg leading-none" aria-hidden="true">&lsaquo;</span>
+            <span>Upcoming Events</span>
+          </button>
+          <h1 class="text-2xl font-extrabold uppercase tracking-wide text-white leading-tight">
+            ACCEPT TRANSFER
+          </h1>
+        </div>
+
+        <div class="bg-[#111317] text-white px-4 pt-3.5 pb-4">
+          <p class="text-xs leading-relaxed text-slate-200 mb-3">
+            Once you accept, the ticket(s) will be located in your account. <span class="underline text-white">Learn More</span>
+          </p>
+          ${bannerHtml}
+          <div class="bg-[#23262b] rounded-sm px-4 py-3.5 border border-white/10">
+            <div class="text-sm font-extrabold uppercase tracking-wide text-white">
+              ${escapeHtml(state.event)}
+            </div>
+            <div class="text-xs text-slate-300 mt-1">${escapeHtml(state.date)}</div>
+            <div class="text-xs text-slate-300">${escapeHtml(state.venue)}</div>
+            <div class="mt-2.5 flex items-center gap-2 text-xs font-bold text-white">
+              <span class="inline-flex items-center">${headerTicketIcon}</span>
+              <span>x${count} ${ticketWord}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-4 space-y-4">
+          <div class="bg-white rounded-sm p-4 shadow-sm border border-slate-200">
+            <p class="text-sm text-slate-800 mb-3.5">${receivedText}</p>
+            ${cardsHtml}
+          </div>
+
+          <div class="bg-white rounded-sm p-4 shadow-sm border border-slate-200">
+            <div class="flex items-center justify-between gap-2 mb-3.5">
+              <h3 class="text-sm font-bold text-slate-900">Accept &amp; Continue</h3>
+              <span class="px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider border border-slate-700 text-slate-800 rounded-sm">
+                COMPLETE
+              </span>
+            </div>
+
+            <label class="flex items-start gap-3 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                id="acceptTermsCheckbox"
+                checked
+                class="mt-0.5 h-4 w-4 rounded border-slate-900 text-slate-900 focus:ring-slate-900"
+              />
+              <span class="text-xs leading-relaxed text-slate-700">
+                I have read and agree to the current
+                <a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="text-[#026cdf] underline">Terms of Use</a>
+                and
+                <a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="text-[#026cdf] underline">Ticket Transfer Recipient Policy</a>,
+                including the arbitration agreement and class action waiver, updated in August 2025.
+              </span>
+            </label>
+          </div>
+
+          ${statusNotice}
+
+          <div class="space-y-2.5 pt-1">
+            <button
+              type="button"
+              id="acceptTransferBtn"
+              class="w-full py-3.5 rounded bg-[#026cdf] hover:bg-blue-700 text-white font-bold text-sm tracking-wide transition shadow-sm"
+            >
+              Accept Transfer
+            </button>
+            <button
+              type="button"
+              id="declineTransferBtn"
+              class="w-full py-3 rounded bg-white hover:bg-slate-50 text-[#026cdf] border border-[#026cdf] font-bold text-sm tracking-wide transition"
+            >
+              No Thanks
+            </button>
+          </div>
+        </div>
+
+        <!-- Scrollable Dark Ticketmaster Footer -->
+        <footer class="bg-[#0b0b0c] text-white px-6 pt-8 pb-9 border-t border-white/10">
+          <div class="mb-6">
+            <span class="italic font-extrabold text-[22px] tracking-tight text-white leading-none">
+              ticketmaster<sup class="not-italic text-[10px] font-semibold ml-0.5">&reg;</sup>
+            </span>
+          </div>
+
+          <div class="mb-7">
+            <div class="text-sm font-medium text-white mb-3.5">Let's connect</div>
+            <div class="flex items-center gap-5">
+              <a href="https://www.facebook.com/Ticketmaster" target="_blank" rel="noopener noreferrer" aria-label="Facebook" class="text-white hover:opacity-80 transition">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M13.5 21v-8.2h2.7l.4-3.2h-3.1V7.5c0-.9.3-1.6 1.6-1.6h1.7V3c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.4H7.5v3.2h2.8V21h3.2z"/>
+                </svg>
+              </a>
+              <a href="https://x.com/Ticketmaster" target="_blank" rel="noopener noreferrer" aria-label="X" class="text-white hover:opacity-80 transition">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
+                </svg>
+              </a>
+              <a href="https://blog.ticketmaster.com" target="_blank" rel="noopener noreferrer" aria-label="Ticketmaster Blog" class="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-white text-[#0b0b0c] text-[10px] font-extrabold tracking-tight hover:opacity-85 transition">
+                BLOG
+              </a>
+              <a href="https://www.youtube.com/ticketmaster" target="_blank" rel="noopener noreferrer" aria-label="YouTube" class="text-white hover:opacity-80 transition">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/>
+                </svg>
+              </a>
+              <a href="https://www.instagram.com/ticketmaster" target="_blank" rel="noopener noreferrer" aria-label="Instagram" class="text-white hover:opacity-80 transition">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="5"/>
+                  <circle cx="12" cy="12" r="4"/>
+                  <circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/>
+                </svg>
+              </a>
+            </div>
+          </div>
+
+          <div class="mb-6">
+            <div class="text-sm font-medium text-white mb-3">Download Our Apps</div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <a href="https://apps.apple.com" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 px-3 py-1.5 rounded border border-white/65 bg-black hover:bg-white/10 transition">
+                <svg width="16" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/>
+                </svg>
+                <span class="text-left leading-tight">
+                  <span class="block text-[8px] text-slate-300">Download on the</span>
+                  <span class="block text-xs font-semibold text-white">App Store</span>
+                </span>
+              </a>
+              <a href="https://play.google.com" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 px-3 py-1.5 rounded border border-white/65 bg-black hover:bg-white/10 transition">
+                <svg width="16" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M3.6 2.4L14.5 12 3.6 21.6c-.4-.3-.6-.9-.6-1.6V4c0-.7.2-1.3.6-1.6z" fill="#34A853"/>
+                  <path d="M18.1 8.8L14.5 12l3.6 3.2 3.1-1.8c.9-.5.9-2.3 0-2.8l-3.1-1.8z" fill="#FBBC05"/>
+                  <path d="M3.6 2.4L14.5 12l3.6-3.2L6.2 2.1c-.9-.5-1.9-.3-2.6.3z" fill="#4285F4"/>
+                  <path d="M3.6 21.6l14.5-6.4-3.6-3.2L3.6 21.6z" fill="#EA4335"/>
+                </svg>
+                <span class="text-left leading-tight">
+                  <span class="block text-[8px] uppercase text-slate-300">Get it on</span>
+                  <span class="block text-xs font-semibold text-white">Google Play</span>
+                </span>
+              </a>
+            </div>
+          </div>
+
+          <p class="text-xs text-slate-300 leading-relaxed mb-6">
+            By continuing past this page, you agree to our
+            <a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="underline text-white">terms of use</a>
+          </p>
+
+          <div class="divide-y divide-white/25 border-t border-b border-white/25 mb-7">
+            <div>
+              <button type="button" data-footer-toggle="helpful" aria-expanded="false" class="w-full py-4 flex items-center justify-between text-left text-sm font-semibold text-white">
+                <span>Helpful Links</span>
+                <span data-footer-chevron="helpful" class="text-lg leading-none transition-transform">&#8964;</span>
+              </button>
+              <div data-footer-panel="helpful" class="hidden pb-4 text-xs text-slate-300 space-y-2">
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Help / Customer Service</a></div>
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Ticket Transfer FAQ</a></div>
+              </div>
+            </div>
+            <div>
+              <button type="button" data-footer-toggle="network" aria-expanded="false" class="w-full py-4 flex items-center justify-between text-left text-sm font-semibold text-white">
+                <span>Our Network</span>
+                <span data-footer-chevron="network" class="text-lg leading-none transition-transform">&#8964;</span>
+              </button>
+              <div data-footer-panel="network" class="hidden pb-4 text-xs text-slate-300 space-y-2">
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Live Nation</a></div>
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Ticketmaster Resale</a></div>
+              </div>
+            </div>
+            <div>
+              <button type="button" data-footer-toggle="about" aria-expanded="false" class="w-full py-4 flex items-center justify-between text-left text-sm font-semibold text-white">
+                <span>About Us</span>
+                <span data-footer-chevron="about" class="text-lg leading-none transition-transform">&#8964;</span>
+              </button>
+              <div data-footer-panel="about" class="hidden pb-4 text-xs text-slate-300 space-y-2">
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Who We Are</a></div>
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Careers</a></div>
+              </div>
+            </div>
+            <div>
+              <button type="button" data-footer-toggle="partners" aria-expanded="false" class="w-full py-4 flex items-center justify-between text-left text-sm font-semibold text-white">
+                <span>Friends &amp; Partners</span>
+                <span data-footer-chevron="partners" class="text-lg leading-none transition-transform">&#8964;</span>
+              </button>
+              <div data-footer-panel="partners" class="hidden pb-4 text-xs text-slate-300 space-y-2">
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Venue Solutions</a></div>
+                <div><a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Advertising</a></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="text-center space-y-2.5 text-xs text-slate-200">
+            <div class="flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+              <a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Our Policies</a>
+              <span class="text-slate-500">|</span>
+              <a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Privacy Policy</a>
+              <span class="text-slate-500">|</span>
+              <a href="${escapeHtml(state.terms)}" target="_blank" rel="noopener noreferrer" class="hover:underline">Cookie Policy</a>
+              <span class="text-slate-500">|</span>
+              <button type="button" id="manageCookiesBtn" class="hover:underline text-slate-200">Manage my cookies and ad choices</button>
+            </div>
+            <div class="text-[11px] text-slate-300 pt-1">
+              &copy; 1999-2026 Ticketmaster. All rights reserved.
+            </div>
+          </div>
+        </footer>
+      `;
+
+      container.querySelectorAll("[data-footer-toggle]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const key = btn.getAttribute("data-footer-toggle");
+          const panel = container.querySelector('[data-footer-panel="' + key + '"]');
+          const chevron = container.querySelector('[data-footer-chevron="' + key + '"]');
+          if (!panel) return;
+          const isOpen = !panel.classList.contains("hidden");
+          panel.classList.toggle("hidden", isOpen);
+          btn.setAttribute("aria-expanded", String(!isOpen));
+          if (chevron) {
+            chevron.style.transform = isOpen ? "rotate(0deg)" : "rotate(180deg)";
+          }
+        });
+      });
+
+      const manageCookiesBtn = document.getElementById("manageCookiesBtn");
+      const notice = document.getElementById("termsNotice");
+      if (manageCookiesBtn && notice) {
+        manageCookiesBtn.addEventListener("click", function () {
+          notice.textContent = "Cookie preferences are set to essential transfer cookies.";
+          notice.classList.remove("hidden");
+          notice.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
+    }
+
+    const acceptContainer = document.getElementById("acceptScreenContainer");
+    if (acceptContainer) {
+      acceptContainer.addEventListener("click", function (event) {
+        const acceptBtn = event.target.closest("#acceptTransferBtn");
+        if (acceptBtn) {
+          const checkbox = document.getElementById("acceptTermsCheckbox");
+          const notice = document.getElementById("termsNotice");
+          if (checkbox && !checkbox.checked) {
+            if (notice) {
+              notice.textContent = "Please check the box to agree to the Terms of Use before accepting.";
+              notice.classList.remove("hidden");
+            }
+            return;
+          }
+          transferStatus = "pending";
+          acceptBtn.disabled = true;
+          startLoadingOverlay(ACCEPT_LOADING_DURATION_MS, function () {
+            acceptBtn.disabled = false;
+            showTransferOnHoldModal();
+          });
+          return;
+        }
+
+        const declineBtn = event.target.closest("#declineTransferBtn");
+        if (declineBtn) {
+          transferStatus = "declined";
+          renderAcceptScreen();
+          return;
+        }
+
+        const backBtn = event.target.closest("#upcomingEventsBackBtn");
+        if (backBtn) {
+          if (window.history.length > 1) {
+            window.history.back();
+          } else {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        }
+      });
+    }
+
+    const closeHoldBtn = document.getElementById("closeTransferHoldBtn");
+    const dismissHoldBtn = document.getElementById("dismissTransferHoldBtn");
+    const holdOverlay = document.getElementById("transferOnHoldOverlay");
+
+    if (closeHoldBtn) closeHoldBtn.addEventListener("click", hideTransferOnHoldModal);
+    if (dismissHoldBtn) dismissHoldBtn.addEventListener("click", hideTransferOnHoldModal);
+    if (holdOverlay) {
+      holdOverlay.addEventListener("click", function (e) {
+        if (e.target === holdOverlay) hideTransferOnHoldModal();
+      });
+    }
+
+    window.addEventListener("beforeunload", function () {
+      if (loadingTimer !== null) clearTimeout(loadingTimer);
+    });
+
+    hideTransferOnHoldModal();
+    setOverlayVisible(document.getElementById("acceptLoadingOverlay"), false);
+    renderAcceptScreen();
+  </script>
+</body>
+</html>
